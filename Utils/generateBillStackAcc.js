@@ -1,7 +1,7 @@
 const { default: axios } = require("axios");
 const usersModel = require("../Models/usersModel");
 
-const generateBillStackAcc = async ({ bankName, userId }) => {
+const generateBillStackAcc = async ({ bankName, userId, idType, idNumber }) => {
   const { BILLSTACK_API, BILLSTACK_SECRET } = process.env;
   try {
     const user = await usersModel.findOne({
@@ -18,6 +18,23 @@ const generateBillStackAcc = async ({ bankName, userId }) => {
       lastName,
       bank: bankName.toUpperCase(),
     };
+    // PalmPay requires the customer's NIN or BVN
+    if (bankName.toLowerCase() === "palmpay") {
+      if (!idType || !idNumber) {
+        if (user.nin) {
+          idType = "nin";
+          idNumber = user.nin;
+        } else if (user.bvn) {
+          idType = "bvn";
+          idNumber = user.bvn;
+        }
+      }
+      if (!idType || !idNumber) {
+        return { status: false, msg: "NIN or BVN is required for PalmPay" };
+      }
+      payload.idType = idType;
+      payload.idNumber = idNumber;
+    }
     // const payload = {
     //   reference: "onisabiabdullahi@gmail.com",
     //   email: "onisabiabdullahi@gmail.com",
@@ -34,7 +51,6 @@ const generateBillStackAcc = async ({ bankName, userId }) => {
         headers: { Authorization: `Bearer ${BILLSTACK_SECRET}` },
       }
     );
-    console.log(billStackAcc);
     const accountResponse = billStackAcc.data;
     console.log(accountResponse);
     if (billStackAcc.data.status) {

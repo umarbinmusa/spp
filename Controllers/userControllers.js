@@ -1002,92 +1002,52 @@ const updateKyc = async (req, res) => {
     const ninNo = req.body.nin ? String(req.body.nin).trim() : "";
 
     if (!bvnNo && !ninNo) {
-      return res.status(400).json({ msg: "Please provide your BVN" });
+      return res.status(400).json({ msg: "Please provide your NIN or BVN" });
     }
-    // BillStack's KYC endpoint only accepts a BVN
-    if (!bvnNo) {
-      return res.status(400).json({
-        msg: "NIN verification is not supported at the moment. Please use your BVN",
-      });
-    }
-    if (!/^\d{11}$/.test(bvnNo)) {
+    if (bvnNo && !/^\d{11}$/.test(bvnNo)) {
       return res.status(400).json({ msg: "BVN must be exactly 11 digits" });
     }
-
-    const { BILLSTACK_API, BILLSTACK_SECRET } = process.env;
-    if (!BILLSTACK_API || !BILLSTACK_SECRET) {
-      console.error("KYC: BILLSTACK_API / BILLSTACK_SECRET missing");
-      return res
-        .status(500)
-        .json({ msg: "KYC service is not available right now. Contact admin" });
+    if (ninNo && !/^\d{11}$/.test(ninNo)) {
+      return res.status(400).json({ msg: "NIN must be exactly 11 digits" });
     }
 
     const user = await User.findOne({ _id: userId });
     if (!user) return res.status(404).json({ msg: "User not found" });
-    if (user.bvn) {
+    if (user.bvn || user.nin) {
       return res.status(400).json({ msg: "You have done your KYC before" });
     }
 
-    const hasBillStackAcc = (user.accountNumbers || []).some(
-      (a) => a && (a.bankName === "palmpay" || a.bankName === "9psb")
+    const idType = ninNo ? "nin" : "bvn";
+    const idNumber = ninNo || bvnNo;
+
+    // BillStack takes the NIN/BVN when the PalmPay account is created
+    const palmPayExist = (user.accountNumbers || []).find(
+      (e) => e && e.bankName === "palmpay"
     );
-    if (!hasBillStackAcc) {
-      return res.status(400).json({
-        msg: "Your payment accounts are not ready yet. Log out, log in again and retry",
+    if (!palmPayExist) {
+      const result = await generateBillStackAcc({
+        bankName: "palmpay",
+        userId,
+        idType,
+        idNumber,
       });
-    }
-
-    const url = `${BILLSTACK_API.replace(/\/+$/, "")}/upgradeVirtualAccount/`;
-    let data;
-    try {
-      const response = await axios.post(
-        url,
-        { customer: user.email, bvn: Number(bvnNo) },
-        {
-          headers: {
-            Authorization: `Bearer ${BILLSTACK_SECRET}`,
-            "Content-Type": "application/json",
-          },
-          timeout: 20000,
-        }
-      );
-      data = response.data;
-    } catch (error) {
-      const d = error.response?.data;
-      console.log("BillStack KYC error", {
-        url,
-        status: error.response?.status,
-        data: typeof d === "string" ? d.slice(0, 300) : d,
-        code: error.code,
-        message: error.message,
-      });
-      if (!error.response) {
-        return res
-          .status(502)
-          .json({ msg: "Could not reach the KYC provider. Try again later" });
+      if (!result.status) {
+        console.log("BillStack KYC (PalmPay) failed:", result.msg);
+        return res.status(400).json({
+          msg: result.msg || "KYC failed. Check your details and try again",
+        });
       }
-      const providerMsg =
-        d && typeof d === "object" ? d.message || d.error || d.msg : null;
-      const status = error.response.status;
-      return res.status(status === 401 || status === 404 ? 502 : 400).json({
-        msg:
-          providerMsg ||
-          (status === 401
-            ? "KYC service is not available right now. Contact admin"
-            : status === 404
-            ? "KYC service endpoint not found. Contact admin"
-            : "KYC failed. Check your BVN and try again"),
-      });
     }
 
-    if (!data || !data.status) {
-      return res
-        .status(400)
-        .json({ msg: (data && data.message) || "KYC failed. Try again" });
-    }
-
-    await User.updateOne({ _id: userId }, { $set: { bvn: bvnNo } });
-    return res.status(200).json({ msg: "KYC completed successfully" });
+    await User.updateOne(
+      { _id: userId },
+      { $set: ninNo ? { nin: ninNo } : { bvn: bvnNo } }
+    );
+    return res.status(200).json({
+      msg: palmPayExist
+        ? "KYC details saved"
+        : "KYC completed. Your PalmPay account has been created",
+    });
   } catch (error) {
     console.log("updateKyc error", error);
     return res
